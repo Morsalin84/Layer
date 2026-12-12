@@ -73,10 +73,10 @@ button:disabled{opacity:.35;cursor:default}
 .tabs button{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;border:0;border-radius:0;min-height:34px;padding:4px}
 .tabs .i{width:18px;height:18px}
 .pane{padding:10px;min-height:0}
-#paneL{flex:1;overflow:auto}
+#paneL{flex:1;overflow-y:auto;overflow-x:hidden}
 #paneP{flex:none;border-top:1px solid var(--line)}
-#list{list-style:none;margin:0 0 8px;padding:0;display:grid;gap:6px}
-#list li{display:flex;align-items:center;gap:4px;padding:4px 6px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+#list{list-style:none;margin:0 0 8px;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+#list li{display:flex;align-items:center;gap:4px;min-width:0;max-width:100%;overflow:hidden;padding:4px 6px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
 #list li.sel{border-color:var(--sel);box-shadow:inset 3px 0 0 var(--sel)}
 .th{width:34px;height:34px;border-radius:4px;background:var(--chk1);flex:none}
 #list .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.9rem}
@@ -311,8 +311,13 @@ function applyViewTransform(){
   if(viewZoom!==1){stage.style.transform='scale('+viewZoom+')';stage.style.transformOrigin='0 0'}
   else{stage.style.transform='';stage.style.transformOrigin=''}
 }
+function fixTop(){
+  const a=layers.filter(l=>l.isBase||!l.top),b=layers.filter(l=>!l.isBase&&l.top),n=a.concat(b);
+  if(n.some((l,i)=>l!==layers[i]))layers=n;
+}
 function render(){
   commit();
+  fixTop();
   for(const id of [...multi])if(!get(id))multi.delete(id);
   if(multi.size<2||!multi.has(sel))multi.clear();
   stage.classList.toggle('multi',multi.size>1);
@@ -351,19 +356,59 @@ function render(){
   });
   renderList();
 }
+function pickRep(L){
+  const inp=document.createElement('input');inp.type='file';inp.accept='image/*';
+  inp.onchange=async()=>{
+    const f=inp.files[0];if(!f)return;
+    const im=await load(await readF(f)),m=2000,k=Math.min(1,m/Math.max(im.naturalWidth,im.naturalHeight));
+    /* কোনো ক্রপ নয়, মাপও বদলায় না: নতুন ছবি পুরো থেকে পুরনো লেয়ারের ঠিক একই সাইজে (জায়গা, প্রস্থ, উচ্চতা, ঘূর্ণন) বসে */
+    const c=fromImg(im,2000);
+    commit();const oc=L.cv;
+    L.cv=c;L._fx=null;if(S&&S.id===L.id)S=null;
+    act('লেয়ার রিপ্লেস',{u:()=>{L.cv=oc;L._fx=null;if(S&&S.id===L.id)S=null},r:()=>{L.cv=c;L._fx=null;if(S&&S.id===L.id)S=null}});
+    render();say('লেয়ারের ছবি বদলানো হয়েছে।');
+  };
+  inp.click();
+}
+function scrollParent(el){
+  for(let p=el.parentElement;p;p=p.parentElement){
+    const o=getComputedStyle(p).overflowY;
+    if((o==='auto'||o==='scroll')&&p.scrollHeight>p.clientHeight+1)return p;
+  }
+  return document.scrollingElement||document.documentElement;
+}
 function attachGrip(g,li,i){
   g.addEventListener('pointerdown',e=>{
     e.preventDefault();e.stopPropagation();commit();
     try{g.setPointerCapture(e.pointerId)}catch(_){}
-    const rows=[...list.children];let tgt=null,after=false,moved=false;
-    li.classList.add('dragging');
+    const rows=[...list.children],sp=scrollParent(list);let tgt=null,after=false,moved=false,cy=e.clientY,raf=0,done=false,armed=false,sy=e.clientY,tm=0;
+    /* প্রথম টাচে কিছু হবে না: ~0.4 সেকেন্ড চেপে ধরলে তবেই টানা শুরু হয় */
+    tm=setTimeout(()=>{armed=true;li.classList.add('dragging');if(navigator.vibrate)try{navigator.vibrate(15)}catch(_){}},400);
     const clr=()=>rows.forEach(r=>r.classList.remove('dropA','dropB'));
-    const mv=ev=>{
-      moved=true;clr();tgt=null;
-      for(const r of rows){const b=r.getBoundingClientRect();if(ev.clientY<b.bottom||r===rows[rows.length-1]){tgt=r;after=ev.clientY>b.top+b.height/2;break}}
+    const pick=()=>{
+      clr();tgt=null;
+      for(const r of rows){const b=r.getBoundingClientRect();if(cy<b.bottom||r===rows[rows.length-1]){tgt=r;after=cy>b.top+b.height/2;break}}
       if(tgt&&tgt!==li)tgt.classList.add(after?'dropB':'dropA');
     };
+    /* আঙুল/মাউস কিনারায় ধরে রাখলে তালিকা নিজে নিজে স্ক্রল হয় (যতক্ষণ না ছাড়ছেন) */
+    const tick=()=>{
+      if(done)return;
+      if(!armed){raf=requestAnimationFrame(tick);return}
+      const r=sp===document.scrollingElement||sp===document.documentElement?{top:0,bottom:innerHeight}:sp.getBoundingClientRect(),Z=56;
+      let v=0;
+      if(cy<r.top+Z)v=-Math.min(7,1+(r.top+Z-cy)*.1);
+      else if(cy>r.bottom-Z)v=Math.min(7,1+(cy-(r.bottom-Z))*.1);
+      if(v){sp.scrollTop+=v;pick()}
+      raf=requestAnimationFrame(tick);
+    };
+    const mv=ev=>{
+      cy=ev.clientY;
+      if(!armed){if(Math.abs(cy-sy)>10){clearTimeout(tm);cancel()}return}   /* ধরে রাখার আগেই আঙুল সরালে বাতিল */
+      moved=true;pick();
+    };
+    const cancel=()=>{done=true;clearTimeout(tm);cancelAnimationFrame(raf);g.removeEventListener('pointermove',mv);g.removeEventListener('pointerup',up);g.removeEventListener('pointercancel',up);li.classList.remove('dragging');clr()};
     const up=()=>{
+      done=true;clearTimeout(tm);cancelAnimationFrame(raf);
       g.removeEventListener('pointermove',mv);g.removeEventListener('pointerup',up);g.removeEventListener('pointercancel',up);
       li.classList.remove('dragging');clr();
       if(!moved)return;
@@ -377,6 +422,7 @@ function attachGrip(g,li,i){
       pushLayers('লেয়ার সরানো',bf,layers,bs,sel);render();
     };
     g.addEventListener('pointermove',mv);g.addEventListener('pointerup',up);g.addEventListener('pointercancel',up);
+    raf=requestAnimationFrame(tick);
   });
 }
 function renderList(){
@@ -386,7 +432,7 @@ function renderList(){
     li.className=(L.id===sel?'sel':'')+(multi.has(L.id)?' ms':'');
     li.innerHTML='<span class="nm'+(L.vis?'':' off')+'"></span>'
       +'<button data-a="lock" aria-label="লক/আনলক" title="'+(L.lock?'আনলক করুন':'লক করুন')+'"'+(L.lock?'':' style="opacity:.4"')+'>'+(L.lock?'🔒':'🔓')+'</button>'
-      +(L.isBase?'':'<button data-a="up" aria-label="উপরে"><svg class="i"><use href="#i-up"/></svg></button><button data-a="dn" aria-label="নিচে"><svg class="i"><use href="#i-down"/></svg></button>')
+      +(L.isBase?'':'<button data-a="pin" aria-label="সবার উপরে রাখুন" title="'+(L.top?'পিন খুলুন':'সবার উপরে পিন করুন')+'"'+(L.top?'':' style="opacity:.4"')+'>📌</button><button data-a="rep" aria-label="ছবি বদলান" title="অন্য ছবি দিয়ে এই লেয়ার রিপ্লেস করুন">🔄</button>')
       +'<button data-a="vis" aria-label="দেখান/লুকান"><svg class="i"><use href="#i-'+(L.vis?'eye':'eyeoff')+'"/></svg></button>'
       +(L.isBase?'':'<button data-a="del" aria-label="মুছুন"><svg class="i"><use href="#i-x"/></svg></button>');
     li.querySelector('.nm').textContent=(L.grp?'🔗 ':'')+L.name;
@@ -399,8 +445,12 @@ function renderList(){
       if(listDragged)return;
       const a=e.target.dataset&&e.target.dataset.a;commit();
       const bf=layers.slice(),bs=sel;
-      if(a==='up'&&i<layers.length-1){[layers[i],layers[i+1]]=[layers[i+1],layers[i]];pushLayers('লেয়ার সরানো',bf,layers,bs,sel)}
-      else if(a==='dn'&&i>1){[layers[i],layers[i-1]]=[layers[i-1],layers[i]];pushLayers('লেয়ার সরানো',bf,layers,bs,sel)}
+      if(a==='pin'){
+        const o=!!L.top,v=!o,A=layers.slice();L.top=v;fixTop();const B=layers.slice();
+        act(v?'সবার উপরে পিন':'পিন খোলা',{u:()=>{L.top=o;layers=A.slice();sel=bs},r:()=>{L.top=v;layers=B.slice();sel=bs}});
+        say(v?'লেয়ারটি এখন সবার উপরে পিন করা আছে।':'পিন খোলা হয়েছে।');
+      }
+      else if(a==='rep'){if(LK(L))return;pickRep(L);return}
       else if(a==='vis'){const p0=props(L);L.vis=!L.vis;pushProps(L,p0,props(L),'দেখা/লুকানো')}
       else if(a==='lock'){const ms=multi.size>1&&multi.has(L.id)?layers.filter(l=>multi.has(l.id)):[L],v=!L.lock,b2=ms.map(props);ms.forEach(l=>l.lock=v);actProps(ms,b2,ms.map(props),v?'লেয়ার লক':'লেয়ার আনলক')}
       else if(a==='del'){if(LK(L))return;layers.splice(i,1);if(sel===L.id)sel=null;if(S&&S.id===L.id)S=null;pushLayers('লেয়ার মুছা',bf,layers,bs,sel)}
@@ -1110,7 +1160,7 @@ $('cGo').onclick=()=>{
 };
 
 /* প্রজেক্ট সেভ/ওপেন + IndexedDB অটোসেভ */
-const pack=()=>({v:1,uid,base,layers:layers.map(L=>({id:L.id,name:L.name,x:L.x,y:L.y,w:L.w,h:L.h,rot:L.rot,op:L.op,vis:L.vis,isBase:!!L.isBase,fx:L.fx||null,lock:!!L.lock,grp:L.grp||null,png:L.cv.toDataURL('image/png')}))});
+const pack=()=>({v:1,uid,base,layers:layers.map(L=>({id:L.id,name:L.name,x:L.x,y:L.y,w:L.w,h:L.h,rot:L.rot,op:L.op,vis:L.vis,isBase:!!L.isBase,fx:L.fx||null,lock:!!L.lock,top:!!L.top,grp:L.grp||null,png:L.cv.toDataURL('image/png')}))});
 async function unpack(p){
   const ls=[];
   for(const o of p.layers){const{png,...r}=o;ls.push(Object.assign(r,{cv:fromImg(await load(png),1e6)}))}
